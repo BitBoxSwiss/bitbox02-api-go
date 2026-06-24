@@ -494,6 +494,10 @@ func (device *Device) nonAtomicBTCSign(
 			}
 		case messages.BTCSignNextResponse_PREVTX_INIT:
 			prevtx := tx.Inputs[next.Index].PrevTx
+			if prevtx == nil {
+				return nil, errp.Newf(
+					"prevtx required but not provided for input %d (NonWitnessUtxo missing in PSBT)", next.Index)
+			}
 			next, err = device.nonAtomicNestedQueryBtcSign(
 				&messages.BTCRequest{
 					Request: &messages.BTCRequest_PrevtxInit{
@@ -509,7 +513,12 @@ func (device *Device) nonAtomicBTCSign(
 				return nil, err
 			}
 		case messages.BTCSignNextResponse_PREVTX_INPUT:
-			prevtxInput := tx.Inputs[next.Index].PrevTx.Inputs[next.PrevIndex]
+			prevtx := tx.Inputs[next.Index].PrevTx
+			if prevtx == nil {
+				return nil, errp.Newf(
+					"prevtx required but not provided for input %d", next.Index)
+			}
+			prevtxInput := prevtx.Inputs[next.PrevIndex]
 			next, err = device.nonAtomicNestedQueryBtcSign(
 				&messages.BTCRequest{
 					Request: &messages.BTCRequest_PrevtxInput{
@@ -520,7 +529,12 @@ func (device *Device) nonAtomicBTCSign(
 				return nil, err
 			}
 		case messages.BTCSignNextResponse_PREVTX_OUTPUT:
-			prevtxOutput := tx.Inputs[next.Index].PrevTx.Outputs[next.PrevIndex]
+			prevtx := tx.Inputs[next.Index].PrevTx
+			if prevtx == nil {
+				return nil, errp.Newf(
+					"prevtx required but not provided for input %d", next.Index)
+			}
+			prevtxOutput := prevtx.Outputs[next.PrevIndex]
 			next, err = device.nonAtomicNestedQueryBtcSign(
 				&messages.BTCRequest{
 					Request: &messages.BTCRequest_PrevtxOutput{
