@@ -645,6 +645,7 @@ func bigendianInt(integer *big.Int) []byte {
 // SignTypedData signing process. There is no strict error checking (e.g. that the size is correct
 // according to the type) as the BitBox02 checks for bad input.
 func encodeValue(typ *messages.ETHSignTypedMessageRequest_MemberType, value interface{}) ([]byte, error) {
+	const maxSafeInteger = 1<<53 - 1
 	switch typ.Type {
 	case messages.ETHSignTypedMessageRequest_BYTES:
 		v, ok := value.(string)
@@ -672,8 +673,8 @@ func encodeValue(typ *messages.ETHSignTypedMessageRequest_MemberType, value inte
 			}
 		case float64:
 			v64 := uint64(v)
-			if float64(v64) != v {
-				return nil, errp.Newf("float64 is not an uint: %v", v)
+			if v < 0 || v > maxSafeInteger || float64(v64) != v {
+				return nil, errp.Newf("float64 is not a safe uint: %v", v)
 			}
 			bigint.SetUint64(v64)
 		default:
@@ -690,8 +691,8 @@ func encodeValue(typ *messages.ETHSignTypedMessageRequest_MemberType, value inte
 			}
 		case float64:
 			v64 := int64(v)
-			if float64(v64) != v {
-				return nil, errp.Newf("float64 is not an int: %v", v)
+			if v < -maxSafeInteger || v > maxSafeInteger || float64(v64) != v {
+				return nil, errp.Newf("float64 is not a safe int: %v", v)
 			}
 			bigint.SetInt64(v64)
 		default:
@@ -799,6 +800,8 @@ func getValue(
 // signing is deterministic and requires firmware >= 9.26.0. If a typed-message
 // bytes value exceeds 6144 bytes, firmware >= 9.26.0 is required to stream it.
 // Typed-message string values larger than 6144 bytes are rejected.
+// JSON numbers in integer fields must decode to integers within ±(2^53 - 1).
+// Use decimal strings for larger integers to avoid floating-point precision loss.
 func (device *Device) ETHSignTypedMessage(
 	chainID uint64,
 	keypath []uint32,

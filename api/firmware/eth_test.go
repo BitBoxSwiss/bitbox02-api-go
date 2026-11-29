@@ -4,7 +4,9 @@ package firmware
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
+	"math"
 	"math/big"
 	"testing"
 
@@ -280,6 +282,45 @@ func TestParseTypedMessageUsesExactFieldNames(t *testing.T) {
 		msg.Types["Message"],
 	)
 	require.NotContains(t, msg.Types, "Broken")
+}
+
+func TestEncodeValueSafeNumbers(t *testing.T) {
+	for _, test := range []struct {
+		typ, input, hex string
+	}{
+		{"uint64", "0.0", ""},
+		{"int64", "-0.0", "00"},
+		{"int64", "128.0", "0080"},
+		{"int64", "-1.28e2", "80"},
+		{"uint64", "1e3", "03e8"},
+		// Match JavaScript number semantics after JSON decoding.
+		{"uint64", "1.0000000000000001", "01"},
+		{"uint64", "9007199254740991", "1fffffffffffff"},
+		{"int64", "-9007199254740991", "e0000000000001"},
+		{"uint64", `"9007199254740993"`, "20000000000001"},
+		{"int128", `"18446744073709551617"`, "010000000000000001"},
+	} {
+		var value interface{}
+		require.NoError(t, json.Unmarshal([]byte(test.input), &value))
+		encoded, err := encodeValue(parseTypeNoErr(t, test.typ, nil), value)
+		require.NoError(t, err, test.input)
+		require.Equal(t, test.hex, fmt.Sprintf("%x", encoded), test.input)
+	}
+}
+
+func TestEncodeValueRejectsUnsafeNumbers(t *testing.T) {
+	for _, typ := range []string{"int256", "uint256"} {
+		for _, value := range []float64{
+			128.5, -128.5, math.NaN(), math.Inf(1), math.Inf(-1),
+			9007199254740992, -9007199254740992,
+			9007199254740993, -9007199254740993,
+		} {
+			_, err := encodeValue(parseTypeNoErr(t, typ, nil), value)
+			require.Error(t, err, value)
+		}
+	}
+	_, err := encodeValue(parseTypeNoErr(t, "uint256", nil), float64(-1))
+	require.Error(t, err)
 }
 
 func TestEncodeValue(t *testing.T) {
