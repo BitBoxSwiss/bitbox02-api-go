@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/BitBoxSwiss/bitbox02-api-go/api/common"
 	"github.com/BitBoxSwiss/bitbox02-api-go/api/firmware/messages"
+	"github.com/BitBoxSwiss/bitbox02-api-go/api/firmware/mocks"
 	"github.com/BitBoxSwiss/bitbox02-api-go/util/semver"
 	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcec/v2/ecdsa"
@@ -370,6 +372,160 @@ func TestBTCAddress(t *testing.T) {
 		)
 		require.Equal(t, expectedErr, err)
 	})
+}
+
+func TestBTCSignInputRequests(t *testing.T) {
+	// Valid Anti-Klepto transcript from TestAntikleptoVerify.
+	hostNonce := unhex("8b4c26aa2695a34bdbc34235f6c91be14b93037a063b13f7c814101359561092")
+	signerCommitment := unhex("0236ff92fe02c08d0d04851e0ce1516104085215f05a178307de60ea53e207f971")
+	signature := unhex("7fd66b48ffea2fe048869880bbb3a1819e262af14980e8885df1e5765750cb8f47e01eca356377870356d54853573a955076228e5044cd3dd3a049abe70d5585")
+
+	for _, test := range []struct {
+		name         string
+		signingOrder []uint32
+		wantNonces   int
+		wantErr      string
+	}{
+		{"complete", []uint32{0, 1}, 2, ""},
+		{"repeated input", []uint32{0, 0}, 1, "input already signed"},
+		{"repeated after another input", []uint32{0, 1, 0}, 2, "input already signed"},
+		{"missing one signature", []uint32{0}, 1, "missing input signature"},
+		{"missing all signatures", nil, 0, "missing input signature"},
+		{"input out of bounds", []uint32{2}, 0, "input index out of bounds"},
+		{"maximum input index", []uint32{^uint32(0)}, 0, "input index out of bounds"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			generatedNonces, sentNonces := 0, 0
+			prevGenerateHostNonce := generateHostNonce
+			t.Cleanup(func() { generateHostNonce = prevGenerateHostNonce })
+			generateHostNonce = func() ([]byte, error) {
+				generatedNonces++
+				return hostNonce, nil
+			}
+
+			firstPassInputs, signedInputs := 0, 0
+			nextSigningInput := func() *messages.BTCSignNextResponse {
+				if signedInputs == len(test.signingOrder) {
+					return &messages.BTCSignNextResponse{Type: messages.BTCSignNextResponse_DONE}
+				}
+				return &messages.BTCSignNextResponse{
+					Type: messages.BTCSignNextResponse_INPUT, Index: test.signingOrder[signedInputs],
+				}
+			}
+			device := newDevice(
+				t, semver.NewSemVer(9, 26, 0), common.ProductBitBox02Multi, &mocks.Communication{},
+				func(request *messages.Request) *messages.Response {
+					var next *messages.BTCSignNextResponse
+					switch req := request.Request.(type) {
+					case *messages.Request_BtcSignInit:
+						next = &messages.BTCSignNextResponse{Type: messages.BTCSignNextResponse_INPUT}
+					case *messages.Request_BtcSignInput:
+						if firstPassInputs < 2 {
+							require.Nil(t, req.BtcSignInput.HostNonceCommitment)
+							firstPassInputs++
+							next = &messages.BTCSignNextResponse{Type: messages.BTCSignNextResponse_INPUT, Index: 1}
+							if firstPassInputs == 2 {
+								next = nextSigningInput()
+							}
+						} else {
+							require.NotNil(t, req.BtcSignInput.HostNonceCommitment)
+							require.Equal(t, antikleptoHostCommit(hostNonce), req.BtcSignInput.HostNonceCommitment.Commitment)
+							next = &messages.BTCSignNextResponse{
+								Type: messages.BTCSignNextResponse_HOST_NONCE,
+								AntiKleptoSignerCommitment: &messages.AntiKleptoSignerCommitment{
+									Commitment: signerCommitment,
+								},
+							}
+						}
+					case *messages.Request_Btc:
+						nonceRequest := req.Btc.GetAntikleptoSignature()
+						require.NotNil(t, nonceRequest)
+						require.Equal(t, hostNonce, nonceRequest.HostNonce)
+						sentNonces++
+						require.LessOrEqual(t, sentNonces, test.wantNonces, "unexpected extra host nonce")
+						signedInputs++
+						next = nextSigningInput()
+						next.HasSignature = true
+						next.Signature = signature
+						return &messages.Response{
+							Response: &messages.Response_Btc{Btc: &messages.BTCResponse{
+								Response: &messages.BTCResponse_SignNext{SignNext: next},
+							}},
+						}
+					default:
+						t.Fatalf("unexpected request: %T", req)
+					}
+					return &messages.Response{Response: &messages.Response_BtcSignNext{BtcSignNext: next}}
+				},
+			)
+			result, err := device.BTCSign(
+				messages.BTCCoin_BTC,
+				[]*messages.BTCScriptConfigWithKeypath{{
+					ScriptConfig: NewBTCScriptConfigSimple(messages.BTCScriptConfig_P2WPKH),
+				}}, nil,
+				&BTCTx{Inputs: []*BTCTxInput{
+					{Input: &messages.BTCSignInputRequest{}},
+					{Input: &messages.BTCSignInputRequest{}},
+				}},
+				messages.BTCSignInitRequest_DEFAULT,
+			)
+			if test.wantErr != "" {
+				require.EqualError(t, err, test.wantErr)
+				require.Nil(t, result)
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, [][]byte{signature, signature}, result.Signatures)
+			}
+			require.Equal(t, test.wantNonces, generatedNonces)
+			require.Equal(t, test.wantNonces, sentNonces)
+		})
+	}
+}
+
+func TestBTCSignSchnorrSignatureLength(t *testing.T) {
+	for _, length := range []int{0, 1, 31, 32, 63, 64, 65, 66} {
+		t.Run(fmt.Sprint(length), func(t *testing.T) {
+			signature := make([]byte, length)
+			inputRequests := 0
+			device := newDevice(
+				t, semver.NewSemVer(9, 26, 0), common.ProductBitBox02Multi, &mocks.Communication{},
+				func(request *messages.Request) *messages.Response {
+					next := &messages.BTCSignNextResponse{Type: messages.BTCSignNextResponse_INPUT}
+					switch req := request.Request.(type) {
+					case *messages.Request_BtcSignInit:
+					case *messages.Request_BtcSignInput:
+						require.Nil(t, req.BtcSignInput.HostNonceCommitment)
+						inputRequests++
+						require.LessOrEqual(t, inputRequests, 2)
+						if inputRequests == 2 {
+							next.Type = messages.BTCSignNextResponse_DONE
+							next.HasSignature = true
+							next.Signature = signature
+						}
+					default:
+						t.Fatalf("unexpected request: %T", req)
+					}
+					return &messages.Response{Response: &messages.Response_BtcSignNext{BtcSignNext: next}}
+				},
+			)
+			result, err := device.BTCSign(
+				messages.BTCCoin_BTC,
+				[]*messages.BTCScriptConfigWithKeypath{{
+					ScriptConfig: NewBTCScriptConfigSimple(messages.BTCScriptConfig_P2TR),
+				}}, nil,
+				&BTCTx{Inputs: []*BTCTxInput{{Input: &messages.BTCSignInputRequest{}}}},
+				messages.BTCSignInitRequest_DEFAULT,
+			)
+			if length == 64 {
+				require.NoError(t, err)
+				require.Equal(t, [][]byte{signature}, result.Signatures)
+			} else {
+				require.EqualError(t, err, "signature must be 64 bytes")
+				require.Nil(t, result)
+			}
+			require.Equal(t, 2, inputRequests)
+		})
+	}
 }
 
 func TestBTCSignMessage(t *testing.T) {
