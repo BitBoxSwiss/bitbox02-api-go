@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"math"
 	"math/big"
 	"testing"
 
@@ -284,7 +283,16 @@ func TestParseTypedMessageUsesExactFieldNames(t *testing.T) {
 	require.NotContains(t, msg.Types, "Broken")
 }
 
-func TestEncodeValueSafeNumbers(t *testing.T) {
+func TestParseTypedMessageRejectsTrailingData(t *testing.T) {
+	for _, suffix := range []string{"{}", "null", "true", "garbage"} {
+		_, _, err := parseTypedMessage([]byte(string(eip712Msg) + suffix))
+		require.Error(t, err, suffix)
+	}
+	_, _, err := parseTypedMessage([]byte(string(eip712Msg) + " \n\t\r"))
+	require.NoError(t, err)
+}
+
+func TestTypedMessageExactNumbers(t *testing.T) {
 	for _, test := range []struct {
 		typ, input, hex string
 	}{
@@ -293,33 +301,65 @@ func TestEncodeValueSafeNumbers(t *testing.T) {
 		{"int64", "128.0", "0080"},
 		{"int64", "-1.28e2", "80"},
 		{"uint64", "1e3", "03e8"},
-		// Match JavaScript number semantics after JSON decoding.
-		{"uint64", "1.0000000000000001", "01"},
+		{"uint64", "1e18", "0de0b6b3a7640000"},
+		{"int64", "-1e18", "f21f494c589c0000"},
 		{"uint64", "9007199254740991", "1fffffffffffff"},
-		{"int64", "-9007199254740991", "e0000000000001"},
+		{"uint64", "9007199254740992", "20000000000000"},
+		{"uint64", "9007199254740993", "20000000000001"},
+		{"uint64", "9007199254740993.0", "20000000000001"},
+		{"int64", "-9007199254740993", "dfffffffffffff"},
+		{"int64", "9223372036854775807", "7fffffffffffffff"},
+		{"int64", "-9223372036854775808", "8000000000000000"},
+		{"uint64", "18446744073709551614", "fffffffffffffffe"},
+		{"uint64", "18446744073709551615", "ffffffffffffffff"},
+		{"int128", "18446744073709551617", "010000000000000001"},
 		{"uint64", `"9007199254740993"`, "20000000000001"},
 		{"int128", `"18446744073709551617"`, "010000000000000001"},
 	} {
-		var value interface{}
-		require.NoError(t, json.Unmarshal([]byte(test.input), &value))
-		encoded, err := encodeValue(parseTypeNoErr(t, test.typ, nil), value)
-		require.NoError(t, err, test.input)
-		require.Equal(t, test.hex, fmt.Sprintf("%x", encoded), test.input)
+		t.Run(test.typ+"/"+test.input, func(t *testing.T) {
+			msg, _, err := parseTypedMessage([]byte(fmt.Sprintf(`{
+				"types": {
+					"EIP712Domain": [{"name":"value", "type":%q}],
+					"Message": [{"name":"values", "type":%q}]
+				},
+				"primaryType":"Message",
+				"domain":{"value":%s},
+				"message":{"values":[%s]}
+			}`, test.typ, test.typ+"[]", test.input, test.input)))
+			require.NoError(t, err)
+			for _, request := range []*messages.ETHTypedMessageValueResponse{
+				{RootObject: messages.ETHTypedMessageValueResponse_DOMAIN, Path: []uint32{0}},
+				{RootObject: messages.ETHTypedMessageValueResponse_MESSAGE, Path: []uint32{0, 0}},
+			} {
+				encoded, _, err := getValue(request, msg)
+				require.NoError(t, err)
+				require.Equal(t, test.hex, fmt.Sprintf("%x", encoded))
+			}
+		})
 	}
 }
 
-func TestEncodeValueRejectsUnsafeNumbers(t *testing.T) {
+func TestTypedMessageRejectsFractionalNumbers(t *testing.T) {
 	for _, typ := range []string{"int256", "uint256"} {
-		for _, value := range []float64{
-			128.5, -128.5, math.NaN(), math.Inf(1), math.Inf(-1),
-			9007199254740992, -9007199254740992,
-			9007199254740993, -9007199254740993,
+		for _, input := range []string{
+			"128.5", "-128.5", "1.0000000000000001", "-1.0000000000000001",
+			"9007199254740990.5", "1e-400", "1001e-3", `"128.0"`, `"1e3"`,
 		} {
-			_, err := encodeValue(parseTypeNoErr(t, typ, nil), value)
-			require.Error(t, err, value)
+			t.Run(typ+"/"+input, func(t *testing.T) {
+				msg, _, err := parseTypedMessage([]byte(fmt.Sprintf(`{
+					"types": {"EIP712Domain": [], "Message": [{"name":"value", "type":%q}]},
+					"primaryType":"Message", "domain":{}, "message":{"value":%s}
+				}`, typ, input)))
+				require.NoError(t, err)
+				_, _, err = getValue(&messages.ETHTypedMessageValueResponse{
+					RootObject: messages.ETHTypedMessageValueResponse_MESSAGE,
+					Path:       []uint32{0},
+				}, msg)
+				require.Error(t, err)
+			})
 		}
 	}
-	_, err := encodeValue(parseTypeNoErr(t, "uint256", nil), float64(-1))
+	_, err := encodeValue(parseTypeNoErr(t, "uint256", nil), json.Number("-1"))
 	require.Error(t, err)
 }
 
@@ -332,7 +372,7 @@ func TestEncodeValue(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []byte("\xaa\xbb\xcc"), encoded)
 
-	encoded, err = encodeValue(parseTypeNoErr(t, "uint64", nil), float64(2983742332))
+	encoded, err = encodeValue(parseTypeNoErr(t, "uint64", nil), json.Number("2983742332"))
 	require.NoError(t, err)
 	require.Equal(t, []byte("\xb1\xd8\x4b\x7c"), encoded)
 
@@ -340,11 +380,11 @@ func TestEncodeValue(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []byte("\xb1\xd8\x4b\x7c"), encoded)
 
-	encoded, err = encodeValue(parseTypeNoErr(t, "int64", nil), float64(2983742332))
+	encoded, err = encodeValue(parseTypeNoErr(t, "int64", nil), json.Number("2983742332"))
 	require.NoError(t, err)
 	require.Equal(t, []byte("\x00\xb1\xd8\x4b\x7c"), encoded)
 
-	encoded, err = encodeValue(parseTypeNoErr(t, "int64", nil), float64(-2983742332))
+	encoded, err = encodeValue(parseTypeNoErr(t, "int64", nil), json.Number("-2983742332"))
 	require.NoError(t, err)
 	require.Equal(t, []byte("\xff\x4e\x27\xb4\x84"), encoded)
 
@@ -401,7 +441,7 @@ func TestEncodeValueSignedIntegers(t *testing.T) {
 	} {
 		decimal := big.NewInt(test.value).String()
 		t.Run(decimal, func(t *testing.T) {
-			for _, input := range []interface{}{decimal, float64(test.value)} {
+			for _, input := range []interface{}{decimal, json.Number(decimal)} {
 				encoded, err := encodeValue(parseTypeNoErr(t, "int64", nil), input)
 				require.NoError(t, err)
 				require.Equal(t, test.hex, fmt.Sprintf("%x", encoded))
