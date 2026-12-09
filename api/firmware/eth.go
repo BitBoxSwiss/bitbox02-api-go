@@ -3,9 +3,11 @@
 package firmware
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"math/big"
 	"strconv"
 	"strings"
@@ -552,8 +554,13 @@ func parseType(typ string, types map[string][]ethTypedMessageMember) (*messages.
 
 func parseTypedMessage(jsonMsg []byte) (*ethTypedMessage, []*messages.ETHSignTypedMessageRequest_StructType, error) {
 	var rawMsg map[string]interface{}
-	if err := json.Unmarshal(jsonMsg, &rawMsg); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(jsonMsg))
+	decoder.UseNumber()
+	if err := decoder.Decode(&rawMsg); err != nil {
 		return nil, nil, errp.WithStack(err)
+	}
+	if err := decoder.Decode(new(interface{})); err != io.EOF {
+		return nil, nil, errp.New("unexpected data after typed message")
 	}
 
 	rawTypes, typesOK := rawMsg["types"].(map[string]interface{})
@@ -670,12 +677,12 @@ func encodeValue(typ *messages.ETHSignTypedMessageRequest_MemberType, value inte
 					return nil, errp.Newf("couldn't parse uint: %s", v)
 				}
 			}
-		case float64:
-			v64 := uint64(v)
-			if float64(v64) != v {
-				return nil, errp.Newf("float64 is not an uint: %v", v)
+		case json.Number:
+			number, ok := new(big.Rat).SetString(string(v))
+			if !ok || !number.IsInt() || number.Sign() < 0 {
+				return nil, errp.Newf("number is not an uint: %s", v)
 			}
-			bigint.SetUint64(v64)
+			bigint.Set(number.Num())
 		default:
 			return nil, errp.New("wrong type for uint")
 		}
@@ -688,12 +695,12 @@ func encodeValue(typ *messages.ETHSignTypedMessageRequest_MemberType, value inte
 			if !ok {
 				return nil, errp.Newf("couldn't parse int: %s", v)
 			}
-		case float64:
-			v64 := int64(v)
-			if float64(v64) != v {
-				return nil, errp.Newf("float64 is not an int: %v", v)
+		case json.Number:
+			number, ok := new(big.Rat).SetString(string(v))
+			if !ok || !number.IsInt() {
+				return nil, errp.Newf("number is not an int: %s", v)
 			}
-			bigint.SetInt64(v64)
+			bigint.Set(number.Num())
 		default:
 			return nil, errp.New("wrong type for int")
 		}
@@ -799,6 +806,8 @@ func getValue(
 // signing is deterministic and requires firmware >= 9.26.0. If a typed-message
 // bytes value exceeds 6144 bytes, firmware >= 9.26.0 is required to stream it.
 // Typed-message string values larger than 6144 bytes are rejected.
+// JSON numbers in integer fields are parsed exactly and must have integral values.
+// Decimal and exponent notation (e.g. 128.0 or 1e18) is accepted without rounding.
 func (device *Device) ETHSignTypedMessage(
 	chainID uint64,
 	keypath []uint32,
