@@ -7,7 +7,9 @@ import (
 	"encoding/hex"
 	"testing"
 
+	"github.com/BitBoxSwiss/bitbox02-api-go/api/common"
 	"github.com/BitBoxSwiss/bitbox02-api-go/api/firmware/messages"
+	"github.com/BitBoxSwiss/bitbox02-api-go/api/firmware/mocks"
 	"github.com/BitBoxSwiss/bitbox02-api-go/util/semver"
 	"github.com/btcsuite/btcd/address/v2"
 	"github.com/btcsuite/btcd/chaincfg/v2"
@@ -116,6 +118,93 @@ func TestPayloadFromPkScript(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, tt.expectedType, outputType)
 			assert.Equal(t, tt.expectedPayload, hex.EncodeToString(payload))
+		})
+	}
+}
+
+func TestBTCSignPSBTPrevTxRequests(t *testing.T) {
+	// A mixed transaction needs the previous transaction for both inputs.
+	taprootKey := make([]byte, 32)
+	packet := &psbt.Packet{
+		UnsignedTx: &wire.MsgTx{TxIn: []*wire.TxIn{{}, {}}},
+		Inputs: []psbt.PInput{
+			{
+				NonWitnessUtxo: &wire.MsgTx{
+					TxIn:  []*wire.TxIn{{}},
+					TxOut: []*wire.TxOut{{PkScript: append([]byte{txscript.OP_1, txscript.OP_DATA_32}, taprootKey...)}},
+				},
+				TaprootInternalKey:     taprootKey,
+				TaprootBip32Derivation: []*psbt.TaprootBip32Derivation{{XOnlyPubKey: taprootKey}},
+			},
+			{
+				WitnessUtxo:     &wire.TxOut{PkScript: append([]byte{txscript.OP_0, txscript.OP_DATA_20}, make([]byte, 20)...)},
+				Bip32Derivation: []*psbt.Bip32Derivation{{}},
+			},
+		},
+	}
+
+	const missing = "prevtx required but not provided for input 1 (NonWitnessUtxo missing in PSBT)"
+	for _, test := range []struct {
+		name      string
+		reqType   messages.BTCSignNextResponse_Type
+		index     uint32
+		prevIndex uint32
+		wantErr   string
+	}{
+		{"missing init", messages.BTCSignNextResponse_PREVTX_INIT, 1, 0, missing},
+		{"missing input", messages.BTCSignNextResponse_PREVTX_INPUT, 1, 0, missing},
+		{"missing output", messages.BTCSignNextResponse_PREVTX_OUTPUT, 1, 0, missing},
+		{"invalid init index", messages.BTCSignNextResponse_PREVTX_INIT, 2, 0, "input index out of bounds"},
+		{"invalid input index", messages.BTCSignNextResponse_PREVTX_INPUT, 2, 0, "input index out of bounds"},
+		{"invalid output index", messages.BTCSignNextResponse_PREVTX_OUTPUT, ^uint32(0), 0, "input index out of bounds"},
+		{"invalid prevtx input", messages.BTCSignNextResponse_PREVTX_INPUT, 0, 1, "prevtx input index out of bounds"},
+		{"invalid prevtx output", messages.BTCSignNextResponse_PREVTX_OUTPUT, 0, 1, "prevtx output index out of bounds"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			device := newDevice(
+				t, semver.NewSemVer(9, 26, 0), common.ProductBitBox02Multi, &mocks.Communication{},
+				func(request *messages.Request) *messages.Response {
+					if request.GetFingerprint() != nil {
+						return &messages.Response{Response: &messages.Response_Fingerprint{
+							Fingerprint: &messages.RootFingerprintResponse{Fingerprint: make([]byte, 4)},
+						}}
+					}
+					require.NotNil(t, request.GetBtcSignInit())
+					return &messages.Response{Response: &messages.Response_BtcSignNext{
+						BtcSignNext: &messages.BTCSignNextResponse{
+							Type: test.reqType, Index: test.index, PrevIndex: test.prevIndex,
+						},
+					}}
+				},
+			)
+			needsPrevTxs, err := device.BTCSignNeedsNonWitnessUTXOs(packet, nil)
+			require.NoError(t, err)
+			require.True(t, needsPrevTxs)
+			require.EqualError(t, device.BTCSignPSBT(messages.BTCCoin_BTC, packet, nil), test.wantErr)
+		})
+	}
+}
+
+func TestNewBTCTxFromPSBTPrevOutIndex(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		index   uint32
+		witness *wire.TxOut
+	}{
+		{"past last output", 1, nil},
+		{"maximum index", ^uint32(0), nil},
+		{"both utxos", 1, &wire.TxOut{}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			packet := &psbt.Packet{
+				UnsignedTx: &wire.MsgTx{TxIn: []*wire.TxIn{{PreviousOutPoint: wire.OutPoint{Index: test.index}}}},
+				Inputs: []psbt.PInput{{
+					NonWitnessUtxo: &wire.MsgTx{TxOut: []*wire.TxOut{{}}},
+					WitnessUtxo:    test.witness,
+				}},
+			}
+			_, err := newBTCTxFromPSBT(semver.NewSemVer(9, 26, 0), packet, make([]byte, 4), nil)
+			require.EqualError(t, err, "previous output index out of bounds for input 0")
 		})
 	}
 }

@@ -448,13 +448,16 @@ func newBTCTxFromPSBT(
 	for inputIndex, txInput := range psbt_.UnsignedTx.TxIn {
 		psbtInput := psbt_.Inputs[inputIndex]
 		prevOutPoint := txInput.PreviousOutPoint
-		var utxo *wire.TxOut
-		switch {
-		case psbtInput.WitnessUtxo != nil:
-			utxo = psbtInput.WitnessUtxo
-		case psbtInput.NonWitnessUtxo != nil:
-			utxo = psbtInput.NonWitnessUtxo.TxOut[prevOutPoint.Index]
-		default:
+		utxo := psbtInput.WitnessUtxo
+		if prevTx := psbtInput.NonWitnessUtxo; prevTx != nil {
+			if prevOutPoint.Index >= uint32(len(prevTx.TxOut)) {
+				return nil, errp.Newf("previous output index out of bounds for input %d", inputIndex)
+			}
+			if utxo == nil {
+				utxo = prevTx.TxOut[prevOutPoint.Index]
+			}
+		}
+		if utxo == nil {
 			return nil, errp.Newf("could not find utxo of input %d", inputIndex)
 		}
 
