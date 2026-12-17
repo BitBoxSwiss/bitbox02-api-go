@@ -342,6 +342,18 @@ type BTCTx struct {
 	PaymentRequests []*messages.BTCPaymentRequestRequest
 }
 
+func (tx *BTCTx) prevTx(inputIndex uint32) (*BTCPrevTx, error) {
+	if inputIndex >= uint32(len(tx.Inputs)) {
+		return nil, errp.New("input index out of bounds")
+	}
+	input := tx.Inputs[inputIndex]
+	if input == nil || input.PrevTx == nil {
+		return nil, errp.Newf(
+			"prevtx required but not provided for input %d (NonWitnessUtxo missing in PSBT)", inputIndex)
+	}
+	return input.PrevTx, nil
+}
+
 // BTCSignResult is the result of `BTCSign()`.
 type BTCSignResult struct {
 	// Signatures contains the input signatures. One 64 byte signature per input.
@@ -493,10 +505,9 @@ func (device *Device) nonAtomicBTCSign(
 				isInputsPass2 = true
 			}
 		case messages.BTCSignNextResponse_PREVTX_INIT:
-			prevtx := tx.Inputs[next.Index].PrevTx
-			if prevtx == nil {
-				return nil, errp.Newf(
-					"prevtx required but not provided for input %d (NonWitnessUtxo missing in PSBT)", next.Index)
+			prevtx, err := tx.prevTx(next.Index)
+			if err != nil {
+				return nil, err
 			}
 			next, err = device.nonAtomicNestedQueryBtcSign(
 				&messages.BTCRequest{
@@ -513,10 +524,12 @@ func (device *Device) nonAtomicBTCSign(
 				return nil, err
 			}
 		case messages.BTCSignNextResponse_PREVTX_INPUT:
-			prevtx := tx.Inputs[next.Index].PrevTx
-			if prevtx == nil {
-				return nil, errp.Newf(
-					"prevtx required but not provided for input %d", next.Index)
+			prevtx, err := tx.prevTx(next.Index)
+			if err != nil {
+				return nil, err
+			}
+			if next.PrevIndex >= uint32(len(prevtx.Inputs)) {
+				return nil, errp.New("prevtx input index out of bounds")
 			}
 			prevtxInput := prevtx.Inputs[next.PrevIndex]
 			next, err = device.nonAtomicNestedQueryBtcSign(
@@ -529,10 +542,12 @@ func (device *Device) nonAtomicBTCSign(
 				return nil, err
 			}
 		case messages.BTCSignNextResponse_PREVTX_OUTPUT:
-			prevtx := tx.Inputs[next.Index].PrevTx
-			if prevtx == nil {
-				return nil, errp.Newf(
-					"prevtx required but not provided for input %d", next.Index)
+			prevtx, err := tx.prevTx(next.Index)
+			if err != nil {
+				return nil, err
+			}
+			if next.PrevIndex >= uint32(len(prevtx.Outputs)) {
+				return nil, errp.New("prevtx output index out of bounds")
 			}
 			prevtxOutput := prevtx.Outputs[next.PrevIndex]
 			next, err = device.nonAtomicNestedQueryBtcSign(
