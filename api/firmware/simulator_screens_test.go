@@ -30,7 +30,6 @@ const (
 	simulatorScreenFieldTo      = "TO"
 
 	simulatorTestTransactionAmount = "0.20000000 TBTC"
-	simulatorTestTransactionTitle  = "Transaction"
 )
 
 // simulatorScreen is the screen representation observable in simulator stdout.
@@ -150,21 +149,11 @@ func parseSimulatorScreenFields(lines []string, fields []string) (map[string]str
 	return result, nil
 }
 
-func parseSimulatorStatusScreenFields(lines []string) (map[string]string, error) {
-	if len(lines) == 0 {
-		return nil, fmt.Errorf("missing %s field", simulatorScreenFieldTitle)
-	}
-	prefix := simulatorScreenFieldTitle + ": "
-	if !strings.HasPrefix(lines[0], prefix) {
-		return nil, fmt.Errorf("expected %q, got %q", prefix, lines[0])
-	}
-	return map[string]string{
-		simulatorScreenFieldTitle: strings.TrimPrefix(lines[0], prefix),
-		simulatorScreenFieldBody:  strings.Join(lines[1:], "\n"),
-	}, nil
-}
-
 func newSimulatorScreen(screenType simulatorScreenType, fields map[string]string) simulatorScreen {
+	if screenType == simulatorScreenStatus {
+		// The C simulator labels the entire status message as TITLE.
+		return simulatorScreen{Type: screenType, Body: fields[simulatorScreenFieldTitle]}
+	}
 	return simulatorScreen{
 		Type:    screenType,
 		Title:   fields[simulatorScreenFieldTitle],
@@ -222,13 +211,7 @@ func parseSimulatorScreens(stdout string) ([]simulatorScreen, error) {
 			return nil, fmt.Errorf("screen starting on line %d is missing %q", lineIndex+1, format.end)
 		}
 
-		var fields map[string]string
-		var err error
-		if format.screenType == simulatorScreenStatus {
-			fields, err = parseSimulatorStatusScreenFields(lines[startLine:endLine])
-		} else {
-			fields, err = parseSimulatorScreenFields(lines[startLine:endLine], format.fields)
-		}
+		fields, err := parseSimulatorScreenFields(lines[startLine:endLine], format.fields)
 		if err != nil {
 			return nil, fmt.Errorf("screen starting on line %d: %w", lineIndex+1, err)
 		}
@@ -288,9 +271,8 @@ unrelated trailing log
 			Fee:    "0.00001000 TBTC",
 		},
 		{
-			Type:  simulatorScreenStatus,
-			Title: simulatorTestTransactionTitle,
-			Body:  "signed",
+			Type: simulatorScreenStatus,
+			Body: "Transaction\nsigned",
 		},
 		{
 			Type:  simulatorScreenSwap,
@@ -309,13 +291,13 @@ func TestSimulatorScreenJSON(t *testing.T) {
 			Amount:  simulatorTestTransactionAmount,
 			Address: "Test Merchant",
 		},
-		{Type: simulatorScreenStatus, Title: simulatorTestTransactionTitle, Body: "confirmed"},
+		{Type: simulatorScreenStatus, Body: "Transaction\nconfirmed"},
 	})
 	require.NoError(t, err)
 	require.JSONEq(t, `[
 		{"type":"confirm","title":"OP_RETURN","body":"hello world"},
 		{"type":"transaction_address","amount":"0.20000000 TBTC","address":"Test Merchant"},
-		{"type":"status","title":"Transaction","body":"confirmed"}
+		{"type":"status","body":"Transaction\nconfirmed"}
 	]`, string(encoded))
 }
 
@@ -336,7 +318,7 @@ STATUS SCREEN END
 
 	screens, err := capture.screensSinceCheckpoint()
 	require.NoError(t, err)
-	require.Equal(t, []simulatorScreen{{Type: simulatorScreenStatus, Title: "Signed"}}, screens)
+	require.Equal(t, []simulatorScreen{{Type: simulatorScreenStatus, Body: "Signed"}}, screens)
 }
 
 func TestSimulatorScreenCaptureWaitForTerminalStatus(t *testing.T) {
@@ -361,12 +343,16 @@ STATUS SCREEN END
 	require.NoError(t, err)
 	require.Equal(t, []simulatorScreen{
 		{Type: simulatorScreenConfirm, Title: "Confirm", Body: "transaction"},
-		{Type: simulatorScreenStatus, Title: simulatorTestTransactionTitle, Body: "confirmed"},
+		{Type: simulatorScreenStatus, Body: "Transaction\nconfirmed"},
 	}, screens)
 }
 
 func TestParseSimulatorScreensRejectsMalformedBlocks(t *testing.T) {
 	tests := map[string]string{
+		"unknown status field": `
+STATUS SCREEN START
+AMOUNT: 1 BTC
+STATUS SCREEN END`,
 		"missing end marker": `
 CONFIRM SCREEN START
 TITLE: Title

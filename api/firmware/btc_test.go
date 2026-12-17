@@ -689,6 +689,8 @@ func TestSimulatorBTCAddressMultisig(t *testing.T) {
 	testInitializedSimulators(t, func(t *testing.T, device *Device, stdOut *simulatorStdout) {
 		t.Helper()
 
+		require.NoError(t, stdOut.waitUntilStable())
+		capture := newSimulatorScreenCapture(stdOut)
 		coin := messages.BTCCoin_BTC
 		setup := setupMultisigAccount(t, device, coin)
 
@@ -700,59 +702,32 @@ func TestSimulatorBTCAddressMultisig(t *testing.T) {
 		)
 		require.NoError(t, err)
 		require.Equal(t, "bc1qdhqnu2arm9al7uv687amuesk5det5nxx0k9ed30x2u8zjsfnsfyqzlsrsu", address)
+		// Before simulator v9.20, address confirmation data was not written to stdout.
 		if device.Version().AtLeast(semver.NewSemVer(9, 20, 0)) {
 			displayAddress := address
 			if device.Version().AtLeast(semver.NewSemVer(9, 26, 0)) {
 				displayAddress = "bc1q dhqn u2ar m9al 7uv6 87am uesk 5det 5nxx 0k9e d30x 2u8z jsfn sfyq zlsr su"
 			}
 
-			// Before simulator v9.20, address confirmation data was not written to stdout.
-			require.Contains(t,
-				stdOut.String(),
-				fmt.Sprintf(`TITLE: Register
-BODY: 1-of-3
-Bitcoin multisig
-CONFIRM SCREEN END
-CONFIRM SCREEN START
-TITLE: Register
-BODY: My multisig account
-CONFIRM SCREEN END
-CONFIRM SCREEN START
-TITLE: Register
-BODY: p2wsh
-at
-m/48'/0'/0'/2'
-CONFIRM SCREEN END
-CONFIRM SCREEN START
-TITLE: Register
-BODY: Cosigner 1/3 (this device): Zpub74CYNJGx5QwGYeXket9qEbWbEhMNCL1d1Za3eXpABKXMWNVDhTZmovUkzBa74SCrZruMQLGQ6Zce9HzJUaLoF8QPkRU7CVfSSqNZ7Qy2BB5
-CONFIRM SCREEN END
-CONFIRM SCREEN START
-TITLE: Register
-BODY: Cosigner 2/3: Zpub75SBqDwhA5FEf49Epht8JA3YTjbyQdp6eXQ55XDgC7ddhF8bFQQeGS4gPg1YsNsJjoBtRMvk3N4PZtjdQR6QC6fT8TzH2GLNMwxFj3Rnnzx
-CONFIRM SCREEN END
-CONFIRM SCREEN START
-TITLE: Register
-BODY: Cosigner 3/3: Zpub75rhyjEXMKYqXKsb4XAbw7dJ1c8YkysDv9Wx15deUB3EnjKSS9avKdnv6jvoE3ydQh174CuXBdVPFREkExqA3mxAFzSPVnVbWzKJGVWvYXJ
-CONFIRM SCREEN END
-STATUS SCREEN START
-TITLE: Multisig account
-registered
-STATUS SCREEN END
-CONFIRM SCREEN START
-TITLE: Receive to
-BODY: 1-of-3
-Bitcoin multisig
-CONFIRM SCREEN END
-CONFIRM SCREEN START
-TITLE: Receive to
-BODY: My multisig account
-CONFIRM SCREEN END
-CONFIRM SCREEN START
-TITLE: Receive to
-BODY: %s
-CONFIRM SCREEN END
-`, displayAddress))
+			require.NoError(t, stdOut.waitUntilStable())
+			screens, err := capture.screensSinceCheckpoint()
+			require.NoError(t, err)
+			const (
+				register = "Register"
+				receive  = "Receive to"
+			)
+			require.Equal(t, []simulatorScreen{
+				{Type: simulatorScreenConfirm, Title: register, Body: "1-of-3\nBitcoin multisig"},
+				{Type: simulatorScreenConfirm, Title: register, Body: "My multisig account"},
+				{Type: simulatorScreenConfirm, Title: register, Body: "p2wsh\nat\nm/48'/0'/0'/2'"},
+				{Type: simulatorScreenConfirm, Title: register, Body: "Cosigner 1/3 (this device): Zpub74CYNJGx5QwGYeXket9qEbWbEhMNCL1d1Za3eXpABKXMWNVDhTZmovUkzBa74SCrZruMQLGQ6Zce9HzJUaLoF8QPkRU7CVfSSqNZ7Qy2BB5"},
+				{Type: simulatorScreenConfirm, Title: register, Body: "Cosigner 2/3: Zpub75SBqDwhA5FEf49Epht8JA3YTjbyQdp6eXQ55XDgC7ddhF8bFQQeGS4gPg1YsNsJjoBtRMvk3N4PZtjdQR6QC6fT8TzH2GLNMwxFj3Rnnzx"},
+				{Type: simulatorScreenConfirm, Title: register, Body: "Cosigner 3/3: Zpub75rhyjEXMKYqXKsb4XAbw7dJ1c8YkysDv9Wx15deUB3EnjKSS9avKdnv6jvoE3ydQh174CuXBdVPFREkExqA3mxAFzSPVnVbWzKJGVWvYXJ"},
+				{Type: simulatorScreenStatus, Body: "Multisig account\nregistered"},
+				{Type: simulatorScreenConfirm, Title: receive, Body: "1-of-3\nBitcoin multisig"},
+				{Type: simulatorScreenConfirm, Title: receive, Body: "My multisig account"},
+				{Type: simulatorScreenConfirm, Title: receive, Body: displayAddress},
+			}, screens)
 		}
 	})
 }

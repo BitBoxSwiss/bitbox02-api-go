@@ -58,6 +58,18 @@ func p256PubkeyBytes(t *testing.T, priv *ecdsa.PrivateKey) []byte {
 	return encoded[1:]
 }
 
+func makeChallengeSignature(devicePrivateKey *ecdsa.PrivateKey, challenge []byte) []byte {
+	sigHash := sha256.Sum256(challenge)
+	sigR, sigS, err := ecdsa.Sign(rand.Reader, devicePrivateKey, sigHash[:])
+	if err != nil {
+		panic(err)
+	}
+	signature := make([]byte, 64)
+	sigR.FillBytes(signature[:32])
+	sigS.FillBytes(signature[32:])
+	return signature
+}
+
 func TestPerformAttestation(t *testing.T) {
 
 	// Arbitrary values, they do not have any special meaning.
@@ -172,12 +184,6 @@ func TestPerformAttestation(t *testing.T) {
 	// Known pubkey, right bootloader hash, right certificate, correct challenge sig.
 	communication.MockQuery = func(msg []byte) ([]byte, error) {
 		challenge := msg[1:]
-		sigHash := sha256.Sum256(challenge)
-		sigR, sigS, err := ecdsa.Sign(rand.Reader, devicePrivateKey, sigHash[:])
-		if err != nil {
-			panic(err)
-		}
-
 		var buf bytes.Buffer
 		buf.WriteByte(0x00)             // opSuccess
 		buf.Write(bootloaderHash)       // bootloaderHash
@@ -185,8 +191,7 @@ func TestPerformAttestation(t *testing.T) {
 		buf.Write(certificate)          // certificate
 		buf.Write(rootPubkeyIdentifier) // rootPubkeyIdentifier
 		// challengeSignature
-		buf.Write(sigR.Bytes())
-		buf.Write(sigS.Bytes())
+		buf.Write(makeChallengeSignature(devicePrivateKey, challenge))
 		return buf.Bytes(), nil
 	}
 	success, err = device.performAttestation()
@@ -224,17 +229,6 @@ func TestVerifyAttestation(t *testing.T) {
 		buf.Write(rootPubkeyIdentifier)
 		buf.Write(challengeSignature)
 		return buf.Bytes()
-	}
-	makeChallengeSignature := func(challenge []byte) []byte {
-		sigHash := sha256.Sum256(challenge)
-		sigR, sigS, err := ecdsa.Sign(rand.Reader, devicePrivateKey, sigHash[:])
-		if err != nil {
-			panic(err)
-		}
-		signature := make([]byte, 64)
-		sigR.FillBytes(signature[:32])
-		sigS.FillBytes(signature[32:])
-		return signature
 	}
 
 	err := VerifyAttestation(challenge, nil)
@@ -275,7 +269,7 @@ func TestVerifyAttestation(t *testing.T) {
 		makeAttestation(
 			certificate,
 			rootPubkeyIdentifier,
-			makeChallengeSignature(challenge),
+			makeChallengeSignature(devicePrivateKey, challenge),
 		),
 	)
 	require.NoError(t, err)

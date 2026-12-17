@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/BitBoxSwiss/bitbox02-api-go/api/firmware/messages"
 	"github.com/BitBoxSwiss/bitbox02-api-go/util/semver"
@@ -25,11 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const (
-	btcTransactionTestVectorsFilename = "testdata/btc-transaction-test-vectors.json"
-	btcVectorStdoutStableFor          = 50 * time.Millisecond
-	btcVectorStdoutTimeout            = 5 * time.Second
-)
+const btcTransactionTestVectorsFilename = "testdata/btc-transaction-test-vectors.json"
 
 type btcTestVectorOutcome string
 
@@ -790,7 +785,7 @@ func runBTCTransactionTestVector(
 	coin, err := btcTestVectorCoin(vector.Coin)
 	require.NoError(t, err)
 	setupErr := registerBTCVectorConfigs(device, coin, vector.Registrations)
-	require.NoError(t, stdout.waitUntilStable(btcVectorStdoutStableFor, btcVectorStdoutTimeout))
+	require.NoError(t, stdout.waitUntilStable())
 
 	screenCapture := newSimulatorScreenCapture(stdout)
 	if setupErr != nil {
@@ -800,9 +795,9 @@ func runBTCTransactionTestVector(
 	}
 	var screens []simulatorScreen
 	if setupErr == nil && expectation.Outcome == btcTestVectorOutcomeSuccess {
-		screens, err = screenCapture.waitForTerminalStatus(btcVectorStdoutStableFor, btcVectorStdoutTimeout)
+		screens, err = screenCapture.waitForTerminalStatus(simulatorStdoutStableFor, simulatorStdoutTimeout)
 	} else {
-		require.NoError(t, stdout.waitUntilStable(btcVectorStdoutStableFor, btcVectorStdoutTimeout))
+		require.NoError(t, stdout.waitUntilStable())
 		screens, err = screenCapture.screensSinceCheckpoint()
 	}
 	require.NoError(t, err)
