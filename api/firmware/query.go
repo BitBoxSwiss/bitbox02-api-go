@@ -88,6 +88,7 @@ func (device *Device) rawQueryV7(msg []byte) ([]byte, error) {
 	}
 
 	isLongRunning := false
+	retryDelay := time.Millisecond
 
 	for {
 		switch status {
@@ -119,7 +120,8 @@ func (device *Device) rawQueryV7(msg []byte) ([]byte, error) {
 				sleep.Prevent()
 				defer sleep.Allow()
 			}
-			time.Sleep(200 * time.Millisecond)
+			time.Sleep(retryDelay)
+			retryDelay = min(2*retryDelay, 200*time.Millisecond)
 			lastQueryTimes.Value = time.Now()
 			lastQueryTimes = lastQueryTimes.Next()
 			responseBytes, err := device.communication.Query([]byte(hwwReqRetry))

@@ -22,6 +22,7 @@ import (
 	"runtime"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/BitBoxSwiss/bitbox02-api-go/api/common"
@@ -753,6 +754,33 @@ func TestClose(t *testing.T) {
 		env.communication.MockClose = func() { called = true }
 		env.device.Close()
 		require.True(t, called)
+	})
+}
+
+// Each pending request starts with a short poll interval and backs off to 200 ms.
+func TestRawQueryV7RetryBackoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		communication := &mocks.Communication{}
+		device := &Device{communication: communication}
+		for range 2 {
+			delays := []int{0, 1, 2, 4, 8, 16, 32, 64, 128, 200, 200}
+			want := hwwReqNew + "request"
+			last := time.Now()
+			communication.MockQuery = func(msg []byte) ([]byte, error) {
+				require.Equal(t, want, string(msg))
+				want = hwwReqRetry
+				require.Equal(t, time.Duration(delays[0])*time.Millisecond, time.Since(last))
+				last = time.Now()
+				delays = delays[1:]
+				if len(delays) == 0 {
+					return []byte(hwwRspAck + "done"), nil
+				}
+				return []byte(hwwRspNotready), nil
+			}
+			response, err := device.rawQueryV7([]byte("request"))
+			require.NoError(t, err)
+			require.Equal(t, "done", string(response))
+		}
 	})
 }
 
