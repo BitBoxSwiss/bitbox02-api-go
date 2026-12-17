@@ -35,6 +35,11 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+const (
+	simulatorStdoutStableFor = 50 * time.Millisecond
+	simulatorStdoutTimeout   = 5 * time.Second
+)
+
 type simulatorStdout struct {
 	mu        sync.Mutex
 	cond      *sync.Cond
@@ -150,9 +155,9 @@ func (stdout *simulatorStdout) wait(
 	}
 }
 
-func (stdout *simulatorStdout) waitUntilStable(stableFor time.Duration, timeout time.Duration) error {
+func (stdout *simulatorStdout) waitUntilStable() error {
 	checkpoint := stdout.checkpoint()
-	_, err := stdout.wait(checkpoint, func(string) bool { return true }, stableFor, timeout)
+	_, err := stdout.wait(checkpoint, func(string) bool { return true }, simulatorStdoutStableFor, simulatorStdoutTimeout)
 	return err
 }
 
